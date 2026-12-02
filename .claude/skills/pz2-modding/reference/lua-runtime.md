@@ -18,6 +18,34 @@
   keep the patches keyed by lower-case name. **proven**
 - Patch by replacing a table function and **calling the original**. Use `pcall` around anything
   of the mod's own.
+- **A module's table can be replaced after it was patched.** On build 27037565 (2026-12-02) a new
+  module, `events.eventactionshowletterfanfare`, requires `UI.Controllers.FrontEndUI` early in
+  start-up (about 1.6 s); the game then loads it again into a **new table** that replaces the
+  first in `package.loaded` (about 2.3 s), and the main menu uses the new one. A patch applied
+  once per module name sits on the dead table and never runs: the hub page stays vanilla and
+  the hub tools are gone. **proven** (2026-12-02). Core now tracks patches per table
+  (`Core.tPatched[key][table]`), and after every `require` / `tryrequire` (any module) and every
+  manager load it checks each name it has patched before: a **new** table there gets every patch
+  again (trace `repatch_<module>`, `Core.nRepatched`), but only once it has, as functions, every
+  field the patches wrapped on the old table (`Core.tShape`). The sweeps around
+  `ModeHelper.SetModes` patch any loaded table, as before. A table that already reaches one of
+  Core's wrappers from another table (inherits or copied it) keeps that one instead of a second.
+  A function replaced on the **same** table is not re-wrapped: another mod may have wrapped it
+  (PZ2Guardian wraps `DarwinWorld.OnActivate`/`OnDeactivate`, `GameScript.OnPrepareToShutdown`,
+  `HUDUI.Shutdown`), and wrapping over its wrapper would run PZ2QoL's code twice. Hub tools and
+  park data on 27037565 with this Core: **proven** (in game, 2026-12-02, clean exit).
+- **Never patch a module's table before its file has finished.** `module(...)` puts the table in
+  `package.loaded` first; for a manager (`module(..., Mutators.Manager("Interfaces.I…"))`) it then
+  loads the interface file, whose own top-level `require` passes the mod's require hook, all
+  before the manager file defines `Init`/`Advance`/`Shutdown`. A first version of the check above
+  also patched first-time tables after every require and caught `Managers.HeatMapManager` empty
+  there: Kin's patch found no `Advance`, the table was marked done, and the park never ticked
+  ("Waiting for animal data", breeding programme empty). **proven** (in game, 2026-12-02).
+  First-time patches therefore run only where a load has finished (require/tryrequire returning
+  that name, the manager load returning it, the SetModes sweeps, or at once when already
+  loaded). Lua test 18 "mid-load". Also: `Object.subclass(Base)` **copies** the base's fields into
+  the class (`common.object.lua` `_object_class`), so a ViewWrapper subclass has its own
+  `Init`/`Shutdown` even when its file defines none.
 - Patched so far, all **proven**:
   - `UI.Controllers.FrontEndUI.Init`/`Shutdown`
   - `UI.Controllers.HUDUI.Init`/`Shutdown`
@@ -32,8 +60,9 @@
   `"AnimalMovementMode"` → `Editors.Animal.AnimalMovementEditMode` come through a second ModeHelper
   (`BaseEditMode.SetNewMode`). PZ2QoL Core wraps `ModeHelper.SetModes`: it requires the modes
   through the hooked require, then runs `Core:ApplyLoadedPatches()` (patches anything in
-  `package.loaded` that has pending patches), then the original. **offline** (decompiled, Lua
-  test 13); in-game trace `guard_move_patched` not yet seen.
+  `package.loaded` that has pending patches, or a new table), then the original, then the sweep
+  again. **offline** (decompiled, Lua tests 13 and 18); in-game trace `guard_move_patched` not
+  yet seen.
 - `Editors.Shared.BaseUIMode.SetNewMode(sMode, tParams)` is a plain module function every in-park
   mode change goes through (`RequestNewModeWithCallback` → `ModeHelperComponent:OnModeEvent`); callers
   look it up as `BaseUIMode.SetNewMode` each time, so wrapping the module field intercepts them.
